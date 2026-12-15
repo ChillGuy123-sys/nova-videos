@@ -1,0 +1,50 @@
+# nova-fix v4 – created by Nova Studio. Repairs videos so they play everywhere and start instantly.
+name: nova-fix
+run-name: nova-fix ${{ inputs.video_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      video_id: { required: true, type: string }
+      tag: { required: true, type: string }
+      sources: { required: true, type: string }
+      out: { required: true, type: string }
+      callback: { required: true, type: string }
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      SOURCES: ${{ inputs.sources }}
+      OUT: ${{ inputs.out }}
+      CALLBACK: ${{ inputs.callback }}
+    steps:
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+      - name: Download
+        run: |
+          set -euo pipefail
+          : > in.bin
+          for u in $SOURCES; do curl -fsSL --retry 3 "$u" >> in.bin; done
+          ls -l in.bin
+      - name: Convert
+        run: |
+          set -euo pipefail
+          ACODEC=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 in.bin | head -1 || true)
+          case "$ACODEC" in aac|mp3|"") A="-c:a copy" ;; *) A="-c:a aac -b:a 192k" ;; esac
+          ffmpeg -v error -y -i in.bin -map 0:v:0 -map "0:a:0?" -map_chapters -1 -dn -sn -c:v copy $A -movflags +faststart -f mp4 "out.mp4"
+          ls -l out.mp4
+      - name: Upload
+        run: |
+          set -euo pipefail
+          mkdir -p final && mv out.mp4 "final/$OUT"
+          gh release upload "$TAG" "final/$OUT" --clobber -R "$GITHUB_REPOSITORY"
+          gh release delete-asset "$TAG" out.mp4 -y -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          curl -fsS -X POST "$CALLBACK" -H 'Content-Type: application/json' -d "{\"out\":\"$OUT\"}"
+      - name: Report failure
+        if: failure()
+        run: |
+          curl -fsS -X POST "$CALLBACK" -H 'Content-Type: application/json' -d '{"error":"failed"}' || true
